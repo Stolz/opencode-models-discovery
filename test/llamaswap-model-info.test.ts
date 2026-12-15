@@ -110,4 +110,56 @@ describe('native llama-swap enricher', () => {
 
     expect(result).toEqual({})
   })
+
+  it('reads native llama.cpp router-mode status.args for context and output limits', () => {
+    const result = createLlamaSwapEnricher(null).enrich({
+      id: 'Qwen3-8B',
+      context_length: 131_072,
+      status: {
+        value: 'running',
+        args: ['llama-server', '--ctx-size', '8192', '--n-predict', '2048'],
+      },
+    }, { filterNonChat: true })
+
+    expect(result.limit).toEqual({ context: 8192, output: 2048 })
+  })
+
+  it('ignores non-positive status.args values and keeps the default output limit', () => {
+    const result = createLlamaSwapEnricher(null).enrich({
+      id: 'unlimited-model',
+      context_length: 4096,
+      status: { args: ['llama-server', '--ctx-size', '0', '--n-predict', '-1'] },
+    }, { filterNonChat: true })
+
+    expect(result.limit).toEqual({ context: 4096, output: 4096 })
+  })
+
+  it('accepts the --flag=value form and prefers max_output_tokens over --n-predict', () => {
+    const result = createLlamaSwapEnricher(null).enrich({
+      id: 'inline-form-model',
+      context_length: 8192,
+      meta: { llamaswap: { max_output_tokens: 1024 } },
+      status: { args: ['llama-server', '--ctx-size=4096', '--n-predict=512'] },
+    }, { filterNonChat: true })
+
+    expect(result.limit).toEqual({ context: 4096, output: 1024 })
+  })
+
+  it('resolves context from status.args alone when no other declaration is present', () => {
+    const result = createLlamaSwapEnricher(null).enrich({
+      id: 'args-only-model',
+      status: { args: ['llama-server', '--ctx-size', '16384'] },
+    }, { filterNonChat: true })
+
+    expect(result.limit).toEqual({ context: 16_384, output: 16_384 })
+  })
+
+  it('ignores a malformed status.args echo', () => {
+    const result = createLlamaSwapEnricher(null).enrich({
+      id: 'broken-args-model',
+      status: { args: ['llama-server', '--ctx-size', 'not-a-number', '--n-predict'] },
+    }, { filterNonChat: true })
+
+    expect(result).toEqual({})
+  })
 })

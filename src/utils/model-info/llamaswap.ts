@@ -31,11 +31,57 @@ function getLlamaSwapMetadata(rawModel: Record<string, unknown> | undefined): Re
 }
 
 /**
+ * Reads llama.cpp CLI flags from a native llama.cpp router-mode `status.args`
+ * echo, e.g. ["llama-server", "--ctx-size", "4096", "--n-predict", "512"].
+ *
+ * llama.cpp's router /v1/models exposes each instance's argument list here;
+ * llama-swap itself does not emit `status.args`. Both the space-separated and
+ * `--flag=value` forms are accepted. Non-positive values are ignored:
+ * `--ctx-size 0` means "load from model" and `--n-predict -1` means unlimited,
+ * so neither declares a usable limit.
+ */
+function parseStatusArgs(model: Record<string, unknown>): {
+  contextLength?: number
+  outputLimit?: number
+} {
+  const status = getRecord(model.status)
+  const args = Array.isArray(status?.args) ? status?.args : undefined
+  if (!args) return {}
+
+  const readFlag = (flag: string): number | undefined => {
+    const index = args.indexOf(flag)
+    if (index !== -1 && index + 1 < args.length) {
+      const value = Number(args[index + 1])
+      if (hasUsableNumber(value)) return value
+    }
+
+    const inline = args.find(
+      (arg): arg is string => typeof arg === 'string' && arg.startsWith(`${flag}=`),
+    )
+    if (inline) {
+      const value = Number(inline.slice(flag.length + 1))
+      if (hasUsableNumber(value)) return value
+    }
+
+    return undefined
+  }
+
+  const contextLength = readFlag('--ctx-size')
+  const outputLimit = readFlag('--n-predict')
+
+  return {
+    ...(contextLength !== undefined ? { contextLength } : {}),
+    ...(outputLimit !== undefined ? { outputLimit } : {}),
+  }
+}
+
+/**
  * Resolves the effective context window from the inline declarations.
  *
  * llama.cpp reports the model's trained maximum in `context_length`, while
  * `meta.n_ctx` carries the configured runtime context (present on loaded
- * models only). llama-swap may cap the context below either declaration.
+ * models only), and a router-mode `status.args` echo may carry the instance's
+ * `--ctx-size`. llama-swap may cap the context below any declaration.
  * The effective window can never exceed the smallest positive declaration,
  * so the minimum of all usable values is used; a single declaration is used
  * when only one is present.
@@ -79,7 +125,8 @@ export function createLlamaSwapEnricher(_data: unknown): ModelEnricher {
     enrich(model) {
       const meta = getRecord(model.meta)
       const llamaSwapMetadata = getLlamaSwapMetadata(model)
-      const context = resolveContextLength(model.context_length, meta?.n_ctx)
+      const statusArgs = parseStatusArgs(model)
+      const context = resolveContextLength(model.context_length, meta?.n_ctx, statusArgs.contextLength)
       const result: any = {}
       const name = model.name
       if (typeof name === 'string' && name.trim().length > 0) result.metadataName = name.trim()
@@ -89,7 +136,7 @@ export function createLlamaSwapEnricher(_data: unknown): ModelEnricher {
           : undefined
         const output = hasNonNegativeNumber(llamaSwapMetadata?.max_output_tokens)
           ? llamaSwapMetadata.max_output_tokens
-          : undefined
+          : statusArgs.outputLimit
         result.limit = createModelLimits(context, output, input)
       }
 
